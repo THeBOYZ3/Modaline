@@ -15,6 +15,17 @@ interface ContentPart {
 const app = express();
 const PORT = 3000;
 
+// Enable CORS for cross-origin requests (such as static GitHub Pages communicating with Cloud Run)
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(204);
+  }
+  next();
+});
+
 app.use(express.json());
 
 let aiClient: GoogleGenAI | null = null;

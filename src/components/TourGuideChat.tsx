@@ -12,6 +12,8 @@ import {
 import Lenis from 'lenis';
 import { useShop } from '@/context/ShopContext';
 import { scrollToTarget } from '@/lib/lenis';
+import { sendChatMessage } from '@/services/geminiClient';
+import { ConversationMessage } from '@/utils/conversationalEngine';
 
 interface ChatMessage {
   id: string;
@@ -33,29 +35,6 @@ const SUGGESTED_QUESTIONS = [
   { label: 'Explore products', prompt: 'Tell me about your product collection and prices.' },
   { label: 'How does ordering work?', prompt: 'How does ordering and adding items to cart work?' },
 ];
-
-function getStaticGuideReply(query: string): string {
-  const q = query.toLowerCase();
-  if (q.includes('material') || q.includes('fabric') || q.includes('cotton') || q.includes('polyester') || q.includes('gsm') || q.includes('weight')) {
-    return 'Our signature tees are crafted from a specially developed **Plain Cotton-Polyester T-Shirt** blend with an optimal **180 GSM** fabric weight. This balance provides a substantial, clean drape that resists wrinkles and shrinkage, while the combed cotton ensures all-day breathability in warm tropical weather.\n\nWe reinforced the ribbed collar with double-needle stitching to prevent stretching or warping over time. Would you like to check out the **[Modaline Essential Tee](/product/essential-tee)** or explore our colors at **[Shop Basics](#shop)**?';
-  }
-  if (q.includes('price') || q.includes('cost') || q.includes('how much') || q.includes('peso') || q.includes('₱') || q.includes('299')) {
-    return 'At Modaline, we believe premium everyday basics shouldn\'t carry luxury markups. Our base price is **₱299** for sizes **Extra Small (XS)**, **Small (S)**, **Medium (M)**, and **Large (L)**. Size **XL** is **₱319**, **2XL** is **₱339**, and **3XL** is **₱359**.\n\nYou can customize your size and color directly on our **[Modaline Essential Tee](/product/essential-tee)** page or see them stacked at **[Shop Basics](#shop)**!';
-  }
-  if (q.includes('color') || q.includes('shade') || q.includes('black') || q.includes('white') || q.includes('blue') || q.includes('navy')) {
-    return 'We offer four curated, timeless colorways designed for effortless daily pairing:\n- **Stealth Black**: Sleek, deep, and versatile for any casual or semi-formal look.\n- **Pure White**: Crisp, clean optic white with zero transparency due to our **180 GSM** weave.\n- **Deep Navy Blue**: A rich, sophisticated dark shade that elevates chinos and denim.\n- **Signature Royal Blue**: Our vibrant statement blue for energetic everyday style.\n\nJump into **[Shop Basics](#shop)** to see them all live in 3D, or open the **[Modaline Essential Tee](/product/essential-tee)** page!';
-  }
-  if (q.includes('size') || q.includes('chart') || q.includes('fit') || q.includes('measurement') || q.includes('sizing')) {
-    return 'Our **Plain Cotton-Polyester T-Shirts** feature a tailored regular fit true to standard Asian sizing, available from **XS** all the way to **3XL**.\n\n- If you prefer a clean, fitted silhouette for everyday wear, we recommend taking your normal size.\n- If you love a modern, relaxed streetwear drape, simply size up one size!\n\nYou can click on any product in **[Shop Basics](#shop)** or view the full size selector on the **[Modaline Essential Tee](/product/essential-tee)** page.';
-  }
-  if (q.includes('recommend') || q.includes('outfit') || q.includes('style') || q.includes('best') || q.includes('popular')) {
-    return 'Our most popular everyday combo is the **Stealth Black** tee paired with light-wash denim or stone chinos and clean white sneakers. For a warmer weekend vibe, our **Pure White** tee with olive cargo shorts or linen trousers creates an effortless aesthetic.\n\nBecause of our **180 GSM** weight, the shirt holds its structured shape whether worn solo or layered under an unbuttoned overshirt. Would you like me to take you to **[Shop Basics](#shop)** to pick your color?';
-  }
-  if (q.includes('around') || q.includes('tour') || q.includes('explore') || q.includes('navigate') || q.includes('pages')) {
-    return 'Welcome to the Modaline virtual store! Here are the core destinations you can explore right now:\n\n- **[Shop Basics](#shop)**: Our interactive 3D stacked T-shirt showcase featuring all colorways.\n- **[Modaline Essential Tee](/product/essential-tee)**: Detailed product view with size selector, color switcher, and Add to Bag.\n- **[Our Mission & Fabric](#mission)**: The story behind our **Plain Cotton-Polyester T-Shirt** and honest pricing.\n- **[Shopping Cart](#cart)**: View your added items and total.\n- **[Contact](#contact)**: Get in touch with our team.\n\nClick any highlighted link above and I will take you directly there!';
-  }
-  return 'Hello! I am your Modaline guide and stylist. Modaline provides everyday apparel designed with comfort and longevity in mind. Our core **Plain Cotton-Polyester T-Shirt** starts at **₱299** in **Stealth Black**, **Pure White**, **Deep Navy Blue**, and **Signature Royal Blue**.\n\nFeel free to ask me for styling tips, size recommendations, fabric details, or click **[Shop Basics](#shop)** to start exploring!';
-}
 
 export const TourGuideChat: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
@@ -194,7 +173,7 @@ export const TourGuideChat: React.FC = () => {
 
     try {
       // Build full conversation history for multi-turn Gemini API
-      const history = messages
+      const history: ConversationMessage[] = messages
         .filter((m) => m.id !== 'welcome-1')
         .slice(-30)
         .map((m) => ({
@@ -202,153 +181,63 @@ export const TourGuideChat: React.FC = () => {
           text: m.text,
         }));
 
-      // Connect to real-time streaming endpoint
-      const response = await fetch('/api/guide/stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: query, history }),
+      let messageCreated = false;
+
+      const finalReply = await sendChatMessage({
+        query,
+        history,
         signal: abortController.signal,
+        onChunk: (accumulatedText) => {
+          if (!messageCreated) {
+            setIsLoading(false);
+            setStreamingMessageId(guideId);
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: guideId,
+                sender: 'guide',
+                text: accumulatedText,
+                timestamp: new Date(),
+              },
+            ]);
+            messageCreated = true;
+          } else {
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === guideId ? { ...msg, text: accumulatedText } : msg
+              )
+            );
+          }
+        },
       });
 
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.error || 'Failed to connect to guide server.');
-      }
-
-      const reader = response.body?.getReader();
-      if (!reader) {
-        throw new Error('Streaming not supported by browser.');
-      }
-
-      const decoder = new TextDecoder();
-      let accumulatedText = '';
-      let messageCreated = false;
-      let buffer = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data:')) continue;
-          const dataStr = trimmed.slice(5).trim();
-
-          if (dataStr === '[DONE]') {
-            break;
-          }
-
-          try {
-            const parsed = JSON.parse(dataStr);
-            if (parsed.error) {
-              throw new Error(parsed.error);
-            }
-            if (parsed.text) {
-              accumulatedText += parsed.text;
-
-              if (!messageCreated) {
-                setIsLoading(false);
-                setStreamingMessageId(guideId);
-                setMessages((prev) => [
-                  ...prev,
-                  {
-                    id: guideId,
-                    sender: 'guide',
-                    text: accumulatedText,
-                    timestamp: new Date(),
-                  },
-                ]);
-                messageCreated = true;
-              } else {
-                setMessages((prev) =>
-                  prev.map((msg) =>
-                    msg.id === guideId ? { ...msg, text: accumulatedText } : msg
-                  )
-                );
-              }
-            }
-          } catch (jsonErr) {
-            if (jsonErr instanceof Error && jsonErr.message !== 'Unexpected end of JSON input') {
-              // Ignore partial JSON chunks
-            }
-          }
-        }
-      }
-
-      setIsLoading(false);
-      setStreamingMessageId(null);
-      abortControllerRef.current = null;
-    } catch (err: unknown) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        return;
-      }
-
-      setIsLoading(false);
-      setStreamingMessageId(null);
-      abortControllerRef.current = null;
-
-      // Fallback to standard fast endpoint if streaming is blocked or fails
-      try {
-        const history = messages
-          .filter((m) => m.id !== 'welcome-1')
-          .slice(-30)
-          .map((m) => ({
-            role: m.sender === 'user' ? 'user' : 'model',
-            text: m.text,
-          }));
-
-        const fallbackRes = await fetch('/api/guide', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: query, history }),
-        });
-
-        const fallbackData = await fallbackRes.json();
-        if (fallbackRes.ok && fallbackData.reply) {
-          const cleanText = (fallbackData.reply as string)
-            .replace(/[\p{Extended_Pictographic}\uFE0F]/gu, '')
-            .trim();
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: guideId,
-              sender: 'guide',
-              text: cleanText,
-              timestamp: new Date(),
-            },
-          ]);
-          return;
-        }
-      } catch {
-        // Fallback failed as well (e.g. on static GitHub Pages deployment)
-        const staticReply = getStaticGuideReply(query);
+      if (!messageCreated) {
+        setIsLoading(false);
         setMessages((prev) => [
           ...prev,
           {
             id: guideId,
             sender: 'guide',
-            text: staticReply,
+            text: finalReply,
             timestamp: new Date(),
           },
         ]);
+      } else {
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === guideId ? { ...msg, text: finalReply } : msg
+          )
+        );
+      }
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') {
         return;
       }
-
-      // If streaming error occurred and fallback couldn't run
-      const staticReply = getStaticGuideReply(query);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: guideId,
-          sender: 'guide',
-          text: staticReply,
-          timestamp: new Date(),
-        },
-      ]);
+      console.error('Error during chat send:', err);
+    } finally {
+      setIsLoading(false);
+      setStreamingMessageId(null);
+      abortControllerRef.current = null;
     }
   };
 
